@@ -11,7 +11,16 @@ const startServer = async () => {
     await connectDB();
 
     app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
+      console.log(`
+================================================
+          FILE SHARING API backend 
+================================================
+MONGODB: online
+PORT :${PORT}
+Server: http://localhost:${PORT}
+health url: http://localhost:${PORT}/api/health
+================================================
+        `);
     });
   } catch (error) {
     console.error("Server startup failed:", error.message);
