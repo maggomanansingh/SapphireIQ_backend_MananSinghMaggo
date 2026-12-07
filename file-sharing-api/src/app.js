@@ -13,7 +13,7 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-import userRouter from "./route/user.route.js";
+import userRouter from "./routes/user.route.js";
 app.use("/api/auth", userRouter);
 
 export default app;

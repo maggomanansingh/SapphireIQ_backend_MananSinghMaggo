@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { 
     registerUser
-} from "../controllers/user.controller";
+} from "../controllers/user.controller.js";
 
 const router = Router()
 
