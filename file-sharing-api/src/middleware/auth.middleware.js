@@ -23,12 +23,11 @@ const verifyJWT = asyncHandler(async (req, res, next) => {
 const optionalJWT = asyncHandler(async (req, res, next) => {
     const token = readBearerToken(req);
     if (!token) return next();
-    try {
-        const payload = jwt.verify(token, process.env.ACCESS_TOKEN_SECRET);
-        req.user = await User.findById(payload.sub).select("_id username email fullname");
-    } catch {
-        req.user = null;
-    }
+    let payload;
+    try { payload = jwt.verify(token, process.env.ACCESS_TOKEN_SECRET); }
+    catch { return next(); }
+    req.user = await User.findById(payload.sub).select("_id username email fullname");
     next();
 });
+
 export { verifyJWT, optionalJWT };
