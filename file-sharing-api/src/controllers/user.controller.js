@@ -6,7 +6,7 @@ import {StorageUsage} from "../models/storageUsage.model.js"
 import mongoose from "mongoose";
 
 const registerUser = asyncHandler(async (req,res)=>{
-    const {username, email, fullname, password} = req.body
+    const {fullname,username,email, password} = req.body
 
     if(
     [fullname, username,email,password].some((field)=> field?.trim() === "")
