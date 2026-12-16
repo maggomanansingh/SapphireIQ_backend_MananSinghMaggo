@@ -17,14 +17,13 @@ const fileSchema = new mongoose.Schema({
 fileSchema.index({ owner: 1, createdAt: -1 });
 fileSchema.index({ owner: 1, status: 1 });
 fileSchema.index({ "storage.provider": 1, "storage.key": 1 }, { unique: true });
+// Only active records reserve a filename. Concurrent uploads may proceed, but only one can become active.
 fileSchema.index({ owner: 1, nameKey: 1 }, {
     unique: true,
-    partialFilterExpression: { status: { $in: ["uploading", "active"] } }
+    partialFilterExpression: { status: "active" }
 });
 fileSchema.pre("validate", function () {
-    if (this.isModified("originalName") && this.originalName) {
-        this.nameKey = this.originalName.trim().toLowerCase();
-    }
+    if (this.isModified("originalName") && this.originalName) this.nameKey = this.originalName.trim().toLowerCase();
 });
 const File = mongoose.model("File", fileSchema);
 export { File };

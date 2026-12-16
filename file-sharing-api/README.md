@@ -1,34 +1,30 @@
 # SapphireIQ File Sharing API
 
-A REST API for accounts, quota-aware file uploads, file organization and expiring share links.
+A REST API for accounts, quota-aware uploads, file organization and expiring share links.
 
 ## Features
-- Registration and login using email or username; bcrypt password hashing.
-- 15-minute access JWTs and rotating 7-day refresh tokens (only SHA-256 refresh-token hashes are stored).
-- Bearer-token authentication and logout/revocation.
-- Initial per-user quota of 5 GiB.
+- Email or username registration/login with bcrypt password hashing.
+- Short-lived access JWTs and rotating refresh tokens; only SHA-256 hashes of refresh tokens are stored.
+- Bearer authentication and logout/revocation.
+- Initial 5 GiB per-user storage quota.
 - Upload, list, inspect, rename, download and soft-delete files.
 - Local disk or authenticated Cloudinary storage.
 - Public or authenticated share links, fixed seven-day expiry, revocation and unlimited downloads.
-- Centralized error handling and paginated file listing.
+- Centralized errors and paginated file listing.
 
-## Requirements
-- Node.js 20 or newer.
-- MongoDB.
-- Cloudinary credentials only when using the Cloudinary provider.
-
-## Setup
-1. Open this directory: `file-sharing-api`.
-2. Run `npm install`.
-3. Copy `.env.example` to `.env`.
-4. Generate separate JWT secrets with `node -e "console.log(require('node:crypto').randomBytes(64).toString('hex'))"` (run twice) and put them in `ACCESS_TOKEN_SECRET` and `REFRESH_TOKEN_SECRET`.
-5. Set `STORAGE_PROVIDER=local` for local disk, or `STORAGE_PROVIDER=cloudinary` and configure the three Cloudinary variables.
-6. Run `npm run dev`.
+## Requirements and setup
+- Node.js 20 or newer and MongoDB.
+- Cloudinary credentials are needed only when selecting Cloudinary.
+1. Run `npm install` in this directory.
+2. Copy `.env.example` to `.env`.
+3. Generate two independent secrets using `node -e "console.log(require('node:crypto').randomBytes(64).toString('hex'))"` and set `ACCESS_TOKEN_SECRET` and `REFRESH_TOKEN_SECRET`.
+4. Set `STORAGE_PROVIDER=local` or `STORAGE_PROVIDER=cloudinary`; configure Cloudinary credentials for the latter.
+5. Start with `npm run dev`; run `npm run check` for syntax checks.
 
 The local upload directory defaults to `./uploads` and is git-ignored. Never commit `.env` or real credentials.
 
 ## MongoDB compatibility
-The application intentionally avoids multi-document transactions so it can run against a standalone MongoDB deployment. Registration uses compensating cleanup if storage-quota initialization fails. Upload and deletion use ordered writes and compensating cleanup, not cross-document ACID transactions. A process crash between writes can still require reconciliation; for production workloads requiring stronger crash consistency, use a replica set and implement transactions/outbox processing.
+The application intentionally avoids multi-document transactions so it can run against standalone MongoDB. Registration uses compensating cleanup if storage-quota creation fails. Upload/deletion use ordered writes and compensating cleanup, not cross-document ACID transactions. A process crash between writes can require manual reconciliation. For production workloads requiring stronger crash consistency, use a replica set and implement transaction/outbox handling.
 
 ## Environment
 | Variable | Default | Description |
@@ -45,11 +41,11 @@ The application intentionally avoids multi-document transactions so it can run a
 | CLOUDINARY_CLOUD_NAME | — | Cloudinary account name |
 | CLOUDINARY_API_KEY | — | Cloudinary API key |
 | CLOUDINARY_API_SECRET | — | Cloudinary API secret |
-| APP_BASE_URL | request origin | Absolute base URL used in generated share links |
+| APP_BASE_URL | request origin | Absolute base URL for generated links |
 | CORS_ORIGIN | permissive | Comma-separated allowed origins |
 
 ## API
-All routes use the `/api/v1` prefix. Protected routes require `Authorization: Bearer <accessToken>`.
+All endpoints use `/api/v1`. Protected endpoints require `Authorization: Bearer <accessToken>`.
 
 ### Authentication
 | Method | Endpoint | Auth | Body |
@@ -60,40 +56,40 @@ All routes use the `/api/v1` prefix. Protected routes require `Authorization: Be
 | POST | `/users/logout` | Yes | — |
 | GET | `/users/me` | Yes | — |
 
-Login returns an access token and refresh token. Refresh rotates the refresh token; clients must replace the old token. Logout invalidates the stored refresh token.
+Login returns both tokens. Refresh rotates the refresh token; clients must replace the old one. Logout invalidates the stored refresh token.
 
 ### Files
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| POST | `/files/upload` | Yes | Multipart upload; field name is `file` |
-| GET | `/files` | Yes | Paginated list; optional `page` and `limit` |
+| POST | `/files/upload` | Yes | Multipart upload; field name `file` |
+| GET | `/files` | Yes | Paginated list; `page` and `limit` |
 | GET | `/files/storage` | Yes | Quota, used, reserved and available bytes |
 | GET | `/files/:fileId` | Yes | File metadata |
 | GET | `/files/:fileId/download` | Yes | Download an owned file |
-| PATCH | `/files/:fileId` | Yes | Rename using JSON `{ "originalName": "report-new.pdf" }` |
-| DELETE | `/files/:fileId` | Yes | Delete file, free quota and revoke associated links |
+| PATCH | `/files/:fileId` | Yes | Rename with JSON `{ "originalName": "report-new.pdf" }` |
+| DELETE | `/files/:fileId` | Yes | Delete file, free quota and revoke related links |
 
 ### Sharing
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| POST | `/share` | Yes | Create link with JSON `{ "fileId": "...", "accessType": "public" }` |
+| POST | `/share` | Yes | Create with JSON `{ "fileId": "...", "accessType": "public" }` |
 | GET | `/share` | Yes | List links created by current user |
 | DELETE | `/share/:linkId` | Yes | Revoke a link |
-| GET | `/share/:token` | Depends on link | Download a shared file |
+| GET | `/share/:token` | Depends on link | Download shared file |
 
-Set `accessType` to `authenticated` to require a valid signed-in user. The share token is returned only once; the database stores only its hash. Links expire after seven days. Download limits are unlimited; `downloadCount` is informational.
+Set `accessType` to `authenticated` to require any valid signed-in user. The token is returned only once; the database stores only its hash. Links expire after seven days. Downloads are unlimited; `downloadCount` is informational.
 
 ### Health
 `GET /api/health`
 
 ## Response format
-Success responses use `{ "statusCode", "data", "message", "success" }`. Errors use `{ "success": false, "message", "errors" }`.
+Success: `{ "statusCode", "data", "message", "success" }`. Errors: `{ "success": false, "message", "errors" }`.
 
-## Operational and security notes
-- Storage object names are generated by the server; user-provided filenames are never used as filesystem paths.
+## Operational notes
+- Server-generated opaque identifiers are used for storage paths; supplied filenames are not filesystem paths.
 - File metadata responses omit internal storage keys.
-- Filename uniqueness applies to `uploading` and `active` files, so a deleted/failed name can be reused. If an existing database has the earlier unconditional `owner_1_nameKey_1` unique index, drop that index once from the `files` collection before deploying this partial-index model; back up first.
-- Uploads are buffered in memory and limited by `MAX_FILE_SIZE_MB`. Tune the limit for your deployment; large-scale deployments should use streaming or direct-to-object-storage uploads.
-- Configure HTTPS, strict CORS, rate limiting, malware scanning, request monitoring and backups before public production deployment.
-- Cloudinary authenticated asset delivery and signed download URL behavior should be verified against the configured Cloudinary account before production.
-- Since the API supports standalone MongoDB, multi-document updates are not ACID transactions. Reconciliation tooling is recommended for production.
+- The unique filename index applies only to active records, allowing a deleted/failed filename to be reused. If the database has the earlier unconditional `owner_1_nameKey_1` unique index, back up first and drop that old index on the `files` collection before deploying this partial-index model.
+- Uploads are buffered in memory and limited by `MAX_FILE_SIZE_MB`. For large files, use streaming or direct-to-object-storage uploads.
+- Configure HTTPS, strict CORS, rate limiting, malware scanning, monitoring and backups before public production use.
+- Verify authenticated Cloudinary signed-download behavior with your account before production.
+- Standalone MongoDB operations are not multi-document ACID transactions; reconciliation is recommended for production.
