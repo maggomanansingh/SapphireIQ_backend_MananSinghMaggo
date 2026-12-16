@@ -8,17 +8,17 @@ A REST API for accounts, quota-aware uploads, file organization and expiring sha
 - Bearer authentication and logout/revocation.
 - Initial 5 GiB per-user storage quota.
 - Upload, list, inspect, rename, download and soft-delete files.
-- Local disk or authenticated Cloudinary storage.
+- Authenticated Cloudinary storage as the selected default, with a local-disk provider for development.
 - Public or authenticated share links, fixed seven-day expiry, revocation and unlimited downloads.
 - Centralized errors and paginated file listing.
 
 ## Requirements and setup
 - Node.js 20 or newer and MongoDB.
-- Cloudinary credentials are needed only when selecting Cloudinary.
+- A Cloudinary account is required for the default provider.
 1. Run `npm install` in this directory.
 2. Copy `.env.example` to `.env`.
 3. Generate two independent secrets using `node -e "console.log(require('node:crypto').randomBytes(64).toString('hex'))"` and set `ACCESS_TOKEN_SECRET` and `REFRESH_TOKEN_SECRET`.
-4. Set `STORAGE_PROVIDER=local` or `STORAGE_PROVIDER=cloudinary`; configure Cloudinary credentials for the latter.
+4. Fill in `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET`. For local-disk testing, set `STORAGE_PROVIDER=local`.
 5. Start with `npm run dev`; run `npm run check` for syntax checks.
 
 The local upload directory defaults to `./uploads` and is git-ignored. Never commit `.env` or real credentials.
@@ -35,7 +35,7 @@ The application intentionally avoids multi-document transactions so it can run a
 | ACCESS_TOKEN_EXPIRY | 15m | Access JWT lifetime |
 | REFRESH_TOKEN_SECRET | — | Refresh JWT signing secret |
 | REFRESH_TOKEN_EXPIRY | 7d | Refresh JWT lifetime |
-| STORAGE_PROVIDER | local | local or cloudinary |
+| STORAGE_PROVIDER | cloudinary | cloudinary or local |
 | LOCAL_STORAGE_DIR | ./uploads | Local storage directory |
 | MAX_FILE_SIZE_MB | 100 | Maximum upload size |
 | CLOUDINARY_CLOUD_NAME | — | Cloudinary account name |
@@ -75,7 +75,7 @@ Login returns both tokens. Refresh rotates the refresh token; clients must repla
 | POST | `/share` | Yes | Create with JSON `{ "fileId": "...", "accessType": "public" }` |
 | GET | `/share` | Yes | List links created by current user |
 | DELETE | `/share/:linkId` | Yes | Revoke a link |
-| GET | `/share/:token` | Depends on link | Download shared file |
+| GET | `/share/:token` | Depends on link | Download a shared file |
 
 Set `accessType` to `authenticated` to require any valid signed-in user. The token is returned only once; the database stores only its hash. Links expire after seven days. Downloads are unlimited; `downloadCount` is informational.
 

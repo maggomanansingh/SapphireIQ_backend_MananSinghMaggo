@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { v2 as cloudinary } from "cloudinary";
 import { ApiError } from "../utils/ApiError.js";
-const providerName = () => process.env.STORAGE_PROVIDER || "local";
+const providerName = () => process.env.STORAGE_PROVIDER || "cloudinary";
 const localRoot = () => path.resolve(process.env.LOCAL_STORAGE_DIR || "./uploads");
 const resourceTypeFor = (mime) => mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : "raw";
 const uploadFile = async (file) => {
