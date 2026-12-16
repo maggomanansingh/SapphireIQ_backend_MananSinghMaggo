@@ -1,0 +1,6 @@
+USER 1: 
+
+fullname: Test_1
+username: test1username
+email: test@example.com
+pasword: test@123
