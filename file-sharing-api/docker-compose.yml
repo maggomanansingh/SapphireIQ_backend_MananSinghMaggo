@@ -30,8 +30,6 @@ services:
     depends_on:
       mongo-init:
         condition: service_completed_successfully
-      minio-init:
-        condition: service_completed_successfully
 
   mongo:
     image: mongo:8
@@ -88,7 +86,7 @@ services:
         echo "MongoDB failed to become PRIMARY within 120 seconds." >&2
         exit 1
 
-seaweedfs:
+  seaweedfs:
     image: chrislusf/seaweedfs
     container_name: seaweedfs_storage
     restart: unless-stopped
