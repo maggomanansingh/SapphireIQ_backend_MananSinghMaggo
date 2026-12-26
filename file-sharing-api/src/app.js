@@ -1,7 +1,6 @@
 import express from "express";
 import cors from "cors";
-import swaggerUi from 'swagger-ui-express';
-import swaggerSpec from './config/swagger.js';
+import { setupSwagger } from "./config/swagger.js";
 
 import userRouter from "./routes/user.routes.js";
 import fileRouter from "./routes/file.routes.js";
@@ -33,7 +32,7 @@ app.use(express.json({ limit: "16kb" }));
 app.use(express.urlencoded({ extended: true, limit: "16kb" }));
 
 // using swaggerUi
-app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+setupSwagger(app)
 
 // Health check
 app.get("/api/health", (req, res) => {
