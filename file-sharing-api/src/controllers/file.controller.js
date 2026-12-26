@@ -319,8 +319,8 @@ const deleteFile = asyncHandler(async (req, res) => {
         throw new ApiError(400, "Invalid file ID");
     }
 
-    // Atomically claim the file so another delete cannot run concurrently.
-    const file = await File.findOneAndUpdate(
+    // Step 1: Atomically claim an active file for deletion.
+    let file = await File.findOneAndUpdate(
         {
             _id: fileId,
             owner: req.user._id,
@@ -332,58 +332,108 @@ const deleteFile = asyncHandler(async (req, res) => {
         { new: true }
     );
 
+    // If a previous deletion attempt failed, allow it to resume.
+    if (!file) {
+        file = await File.findOne({
+            _id: fileId,
+            owner: req.user._id,
+            status: "deleting"
+        });
+    }
+
     if (!file) {
         throw new ApiError(404, "File not found");
     }
 
+    let session;
+
     try {
-        // Delete the object from SeaweedFS first.
+        // Step 2: Delete the object from SeaweedFS.
+        // S3 DeleteObject is safe to retry if the object is already absent.
         await deleteStoredFile(file.storage);
 
-        // Update database records after successful object deletion.
-        const usageUpdate = await StorageUsage.updateOne(
-            {
-                user: req.user._id,
-                storageUsed: { $gte: file.size }
-            },
-            {
-                $inc: { storageUsed: -file.size }
+        // Step 3: Finalize all MongoDB changes atomically.
+        session = await mongoose.startSession();
+
+        await session.withTransaction(async () => {
+            // Only one concurrent request can finalize this file.
+            const fileUpdate = await File.updateOne(
+                {
+                    _id: file._id,
+                    owner: req.user._id,
+                    status: "deleting"
+                },
+                {
+                    $set: { status: "deleted" }
+                },
+                { session }
+            );
+
+            // Another request may already have completed the deletion.
+            if (fileUpdate.modifiedCount !== 1) {
+                const currentFile = await File.findOne({
+                    _id: file._id,
+                    owner: req.user._id
+                }).session(session);
+
+                if (currentFile?.status === "deleted") {
+                    return;
+                }
+
+                throw new Error("Could not finalize file deletion");
             }
-        );
 
-        if (usageUpdate.modifiedCount !== 1) {
-            throw new Error("Could not update storage usage after deletion");
-        }
+            // Release the user's used storage.
+            const usageUpdate = await StorageUsage.updateOne(
+                {
+                    user: req.user._id,
+                    storageUsed: { $gte: file.size }
+                },
+                {
+                    $inc: { storageUsed: -file.size }
+                },
+                { session }
+            );
 
-        await ShareLink.updateMany(
-            {
-                file: file._id,
-                revokedAt: null
-            },
-            {
-                $set: { revokedAt: new Date() }
+            if (usageUpdate.modifiedCount !== 1) {
+                throw new Error("Could not update storage usage");
             }
-        );
 
-        file.status = "deleted";
-        await file.save();
+            // Revoke all active share links for this file.
+            await ShareLink.updateMany(
+                {
+                    file: file._id,
+                    revokedAt: null
+                },
+                {
+                    $set: { revokedAt: new Date() }
+                },
+                { session }
+            );
+        });
 
     } catch (error) {
-        // If object deletion failed, make the file available again.
-        // If the object was already deleted, leave the record in
-        // "deleting" so the incomplete database operation can be repaired.
-        console.error("File deletion failed:", error.message);
+        console.error("File deletion failed:", error);
 
         throw new ApiError(
             500,
-            "File deletion could not be completed. Please contact support if it persists."
+            "File deletion could not be completed. Please retry."
         );
+    } finally {
+        if (session) {
+            await session.endSession();
+        }
     }
 
     return res.status(200).json(
-        new ApiResponse(200, {}, "File deleted successfully")
+        new ApiResponse(
+            200,
+            {},
+            "File deleted successfully"
+        )
     );
 });
+
 
 // Download an owned file
 const downloadOwnedFile = asyncHandler(async (req, res) => {
