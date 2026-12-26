@@ -9,25 +9,24 @@ services:
     ports:
       - "8000:8000"
     environment:
-      environment:
-        NODE_ENV: ${NODE_ENV}
-        PORT: ${PORT}
-        MONGODB_URI: ${MONGODB_URI}
+      NODE_ENV: ${NODE_ENV}
+      PORT: ${PORT}
+      MONGODB_URI: ${MONGODB_URI}
 
-        ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET}
-        ACCESS_TOKEN_EXPIRY: ${ACCESS_TOKEN_EXPIRY}
-        REFRESH_TOKEN_SECRET: ${REFRESH_TOKEN_SECRET}
-        REFRESH_TOKEN_EXPIRY: ${REFRESH_TOKEN_EXPIRY}
+      ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET}
+      ACCESS_TOKEN_EXPIRY: ${ACCESS_TOKEN_EXPIRY}
+      REFRESH_TOKEN_SECRET: ${REFRESH_TOKEN_SECRET}
+      REFRESH_TOKEN_EXPIRY: ${REFRESH_TOKEN_EXPIRY}
 
-        MINIO_ENDPOINT: ${MINIO_ENDPOINT}
-        MINIO_PORT: ${MINIO_PORT}
-        MINIO_USE_SSL: ${MINIO_USE_SSL}
-        MINIO_BUCKET: ${MINIO_BUCKET}
-        MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
-        MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
+      MINIO_PORT: ${MINIO_PORT}
+      MINIO_USE_SSL: ${MINIO_USE_SSL}
+      MINIO_BUCKET: ${MINIO_BUCKET}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
 
-        APP_BASE_URL: ${APP_BASE_URL}
-        CORS_ORIGIN: ${CORS_ORIGIN}
+      APP_BASE_URL: ${APP_BASE_URL}
+      CORS_ORIGIN: ${CORS_ORIGIN}
     depends_on:
       mongo-init:
         condition: service_completed_successfully
@@ -103,11 +102,6 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     volumes:
       - minio_data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
 
   minio-init:
     image: minio/mc:latest
