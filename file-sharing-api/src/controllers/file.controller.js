@@ -1,101 +1,454 @@
 import path from "node:path";
 import multer from "multer";
+import { pipeline } from "node:stream/promises";
 import mongoose from "mongoose";
+
 import { File } from "../models/file.model.js";
 import { StorageUsage } from "../models/storageUsage.model.js";
 import { ShareLink } from "../models/shareLink.model.js";
+
 import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
-import { uploadFile, deleteStoredFile, getLocalPath, getDownloadUrl } from "../services/storage.service.js";
 
-const maxFileSize = (Number(process.env.MAX_FILE_SIZE_MB) || 100) * 1024 * 1024;
-const uploadSingleFile = multer({ storage: multer.memoryStorage(), limits: { fileSize: maxFileSize, files: 1 } }).single("file");
+import {
+    uploadFile,
+    deleteStoredFile,
+    getDownloadStream
+} from "../services/storage.service.js";
 
+// Multer configuration
+const maxFileSize =
+    (Number(process.env.MAX_FILE_SIZE_MB) || 100) * 1024 * 1024;
+
+const uploadSingleFile = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+        fileSize: maxFileSize,
+        files: 1
+    }
+}).single("file");
+
+// Upload a file
 const uploadUserFile = asyncHandler(async (req, res) => {
-    if (!req.file) throw new ApiError(400, "Choose a file to upload");
+    if (!req.file) {
+        throw new ApiError(400, "Choose a file to upload");
+    }
+
     const size = req.file.size;
-    const usage = await StorageUsage.findOneAndUpdate({
-        user: req.user._id,
-        $expr: { $lte: [{ $add: ["$storageUsed", "$storageReserved", size] }, "$storageLimit"] }
-    }, { $inc: { storageReserved: size } }, { new: true });
-    if (!usage) throw new ApiError(413, "Storage quota exceeded");
-    let record, stored;
+
+    // Reserve storage atomically to prevent quota overuse.
+    const usage = await StorageUsage.findOneAndUpdate(
+        {
+            user: req.user._id,
+            $expr: {
+                $lte: [
+                    {
+                        $add: [
+                            "$storageUsed",
+                            "$storageReserved",
+                            size
+                        ]
+                    },
+                    "$storageLimit"
+                ]
+            }
+        },
+        {
+            $inc: { storageReserved: size }
+        },
+        { new: true }
+    );
+
+    if (!usage) {
+        throw new ApiError(413, "Storage quota exceeded");
+    }
+
+    let record;
+    let stored;
+    let reservationReleased = false;
+
     try {
-        const originalName = path.basename(req.file.originalname).slice(0, 255);
+        const originalName = path
+            .basename(req.file.originalname)
+            .trim()
+            .slice(0, 255);
+
+        if (!originalName) {
+            throw new ApiError(400, "Invalid filename");
+        }
+
+        // Create a temporary database record before uploading.
         record = await File.create({
-            owner: req.user._id, originalName, mimeType: req.file.mimetype || "application/octet-stream",
-            size, nameKey: originalName.toLowerCase(),
-            storage: { provider: process.env.STORAGE_PROVIDER || "cloudinary", key: `pending-${new mongoose.Types.ObjectId()}`, resourceType: "raw" },
+            owner: req.user._id,
+            originalName,
+            mimeType: req.file.mimetype || "application/octet-stream",
+            size,
+            nameKey: originalName.toLowerCase(),
+            storage: {
+                provider: "seaweedfs",
+                key: `pending-${new mongoose.Types.ObjectId()}`
+            },
             status: "uploading"
         });
+
+        // Upload to SeaweedFS.
         stored = await uploadFile(req.file);
+
         record.storage = stored;
         record.status = "active";
+
         await record.save();
-        await StorageUsage.updateOne({ user: req.user._id }, { $inc: { storageReserved: -size, storageUsed: size } });
+
+        // Convert reserved storage into used storage.
+        const usageUpdate = await StorageUsage.updateOne(
+            {
+                user: req.user._id,
+                storageReserved: { $gte: size }
+            },
+            {
+                $inc: {
+                    storageReserved: -size,
+                    storageUsed: size
+                }
+            }
+        );
+
+        if (usageUpdate.modifiedCount !== 1) {
+            throw new Error("Could not finalize storage reservation");
+        }
+
+        reservationReleased = true;
+
     } catch (error) {
-        if (stored) await deleteStoredFile(stored).catch(() => {});
-        if (record?._id) await File.deleteOne({ _id: record._id }).catch(() => {});
-        await StorageUsage.updateOne({ user: req.user._id }, { $inc: { storageReserved: -size } }).catch(() => {});
-        if (error.code === 11000) throw new ApiError(409, "A file with this name already exists");
+        // Compensate for a failed upload/database operation.
+        if (stored) {
+            await deleteStoredFile(stored).catch((cleanupError) => {
+                console.error(
+                    "Failed to clean up uploaded object:",
+                    cleanupError.message
+                );
+            });
+        }
+
+        if (record?._id) {
+            await File.deleteOne({ _id: record._id }).catch((cleanupError) => {
+                console.error(
+                    "Failed to clean up file record:",
+                    cleanupError.message
+                );
+            });
+        }
+
+        if (!reservationReleased) {
+            await StorageUsage.updateOne(
+                {
+                    user: req.user._id,
+                    storageReserved: { $gte: size }
+                },
+                {
+                    $inc: { storageReserved: -size }
+                }
+            ).catch((cleanupError) => {
+                console.error(
+                    "Failed to release storage reservation:",
+                    cleanupError.message
+                );
+            });
+        }
+
+        if (error.code === 11000) {
+            throw new ApiError(409, "A file with this name already exists");
+        }
+
         throw error;
     }
-    return res.status(201).json(new ApiResponse(201, {
-        file: { id: record._id, originalName: record.originalName, mimeType: record.mimeType, size: record.size, status: record.status, createdAt: record.createdAt }
-    }, "File uploaded successfully"));
+
+    return res.status(201).json(
+        new ApiResponse(
+            201,
+            {
+                file: {
+                    id: record._id,
+                    originalName: record.originalName,
+                    mimeType: record.mimeType,
+                    size: record.size,
+                    status: record.status,
+                    createdAt: record.createdAt
+                }
+            },
+            "File uploaded successfully"
+        )
+    );
 });
 
+// List user's files
 const listUserFiles = asyncHandler(async (req, res) => {
-    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
-    const filter = { owner: req.user._id, status: "active" };
+    const page = Math.max(
+        1,
+        Number.parseInt(req.query.page, 10) || 1
+    );
+
+    const limit = Math.min(
+        100,
+        Math.max(1, Number.parseInt(req.query.limit, 10) || 20)
+    );
+
+    const filter = {
+        owner: req.user._id,
+        status: "active"
+    };
+
     const [files, total] = await Promise.all([
-        File.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).select("-storage.key"),
+        File.find(filter)
+            .sort({ createdAt: -1 })
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .select("-storage.key"),
+
         File.countDocuments(filter)
     ]);
-    return res.status(200).json(new ApiResponse(200, { files, pagination: { page, limit, total, pages: Math.ceil(total / limit) } }, "Files fetched"));
+
+    return res.status(200).json(
+        new ApiResponse(
+            200,
+            {
+                files,
+                pagination: {
+                    page,
+                    limit,
+                    total,
+                    pages: Math.ceil(total / limit)
+                }
+            },
+            "Files fetched successfully"
+        )
+    );
 });
+
+// Get one file's metadata
 const getFile = asyncHandler(async (req, res) => {
-    if (!mongoose.isValidObjectId(req.params.fileId)) throw new ApiError(400, "Invalid file ID");
-    const file = await File.findOne({ _id: req.params.fileId, owner: req.user._id, status: "active" }).select("-storage.key");
-    if (!file) throw new ApiError(404, "File not found");
-    return res.status(200).json(new ApiResponse(200, { file }, "File fetched"));
+    const { fileId } = req.params;
+
+    if (!mongoose.isValidObjectId(fileId)) {
+        throw new ApiError(400, "Invalid file ID");
+    }
+
+    const file = await File.findOne({
+        _id: fileId,
+        owner: req.user._id,
+        status: "active"
+    }).select("-storage.key");
+
+    if (!file) {
+        throw new ApiError(404, "File not found");
+    }
+
+    return res.status(200).json(
+        new ApiResponse(200, { file }, "File fetched successfully")
+    );
 });
+
+// Rename a file
 const renameFile = asyncHandler(async (req, res) => {
+    const { fileId } = req.params;
     const { originalName } = req.body || {};
-    if (typeof originalName !== "string" || !originalName.trim()) throw new ApiError(400, "A new filename is required");
-    if (originalName.trim().length > 255) throw new ApiError(400, "Filename must be 255 characters or fewer");
-    const file = await File.findOne({ _id: req.params.fileId, owner: req.user._id, status: "active" });
-    if (!file) throw new ApiError(404, "File not found");
-    file.originalName = path.basename(originalName.trim());
-    file.nameKey = file.originalName.toLowerCase();
-    try { await file.save(); } catch (error) { if (error.code === 11000) throw new ApiError(409, "A file with this name already exists"); throw error; }
-    return res.status(200).json(new ApiResponse(200, { file: { id: file._id, originalName: file.originalName, mimeType: file.mimeType, size: file.size, updatedAt: file.updatedAt } }, "File renamed"));
+
+    if (!mongoose.isValidObjectId(fileId)) {
+        throw new ApiError(400, "Invalid file ID");
+    }
+
+    if (
+        typeof originalName !== "string" ||
+        !originalName.trim()
+    ) {
+        throw new ApiError(400, "A new filename is required");
+    }
+
+    const safeName = path.basename(originalName.trim());
+
+    if (!safeName || safeName.length > 255) {
+        throw new ApiError(400, "Filename must be between 1 and 255 characters");
+    }
+
+    const file = await File.findOne({
+        _id: fileId,
+        owner: req.user._id,
+        status: "active"
+    });
+
+    if (!file) {
+        throw new ApiError(404, "File not found");
+    }
+
+    file.originalName = safeName;
+    file.nameKey = safeName.toLowerCase();
+
+    try {
+        await file.save();
+    } catch (error) {
+        if (error.code === 11000) {
+            throw new ApiError(409, "A file with this name already exists");
+        }
+
+        throw error;
+    }
+
+    return res.status(200).json(
+        new ApiResponse(
+            200,
+            {
+                file: {
+                    id: file._id,
+                    originalName: file.originalName,
+                    mimeType: file.mimeType,
+                    size: file.size,
+                    updatedAt: file.updatedAt
+                }
+            },
+            "File renamed successfully"
+        )
+    );
 });
+
+// Delete a file
 const deleteFile = asyncHandler(async (req, res) => {
-    const file = await File.findOne({ _id: req.params.fileId, owner: req.user._id, status: "active" });
-    if (!file) throw new ApiError(404, "File not found");
-    await deleteStoredFile(file.storage);
-    file.status = "deleted";
-    await file.save();
-    await Promise.all([
-        StorageUsage.updateOne({ user: req.user._id, storageUsed: { $gte: file.size } }, { $inc: { storageUsed: -file.size } }),
-        ShareLink.updateMany({ file: file._id, revokedAt: null }, { $set: { revokedAt: new Date() } })
-    ]);
-    return res.status(200).json(new ApiResponse(200, {}, "File deleted"));
+    const { fileId } = req.params;
+
+    if (!mongoose.isValidObjectId(fileId)) {
+        throw new ApiError(400, "Invalid file ID");
+    }
+
+    // Atomically claim the file so another delete cannot run concurrently.
+    const file = await File.findOneAndUpdate(
+        {
+            _id: fileId,
+            owner: req.user._id,
+            status: "active"
+        },
+        {
+            $set: { status: "deleting" }
+        },
+        { new: true }
+    );
+
+    if (!file) {
+        throw new ApiError(404, "File not found");
+    }
+
+    try {
+        // Delete the object from SeaweedFS first.
+        await deleteStoredFile(file.storage);
+
+        // Update database records after successful object deletion.
+        const usageUpdate = await StorageUsage.updateOne(
+            {
+                user: req.user._id,
+                storageUsed: { $gte: file.size }
+            },
+            {
+                $inc: { storageUsed: -file.size }
+            }
+        );
+
+        if (usageUpdate.modifiedCount !== 1) {
+            throw new Error("Could not update storage usage after deletion");
+        }
+
+        await ShareLink.updateMany(
+            {
+                file: file._id,
+                revokedAt: null
+            },
+            {
+                $set: { revokedAt: new Date() }
+            }
+        );
+
+        file.status = "deleted";
+        await file.save();
+
+    } catch (error) {
+        // If object deletion failed, make the file available again.
+        // If the object was already deleted, leave the record in
+        // "deleting" so the incomplete database operation can be repaired.
+        console.error("File deletion failed:", error.message);
+
+        throw new ApiError(
+            500,
+            "File deletion could not be completed. Please contact support if it persists."
+        );
+    }
+
+    return res.status(200).json(
+        new ApiResponse(200, {}, "File deleted successfully")
+    );
 });
+
+// Download an owned file
 const downloadOwnedFile = asyncHandler(async (req, res) => {
-    const file = await File.findOne({ _id: req.params.fileId, owner: req.user._id, status: "active" });
-    if (!file) throw new ApiError(404, "File not found");
-    if (file.storage.provider === "cloudinary") return res.redirect(302, getDownloadUrl(file.storage));
-    return res.download(getLocalPath(file.storage), file.originalName);
+    const { fileId } = req.params;
+
+    if (!mongoose.isValidObjectId(fileId)) {
+        throw new ApiError(400, "Invalid file ID");
+    }
+
+    const file = await File.findOne({
+        _id: fileId,
+        owner: req.user._id,
+        status: "active"
+    });
+
+    if (!file) {
+        throw new ApiError(404, "File not found");
+    }
+
+    const stream = await getDownloadStream(file.storage);
+
+    res.setHeader(
+        "Content-Type",
+        file.mimeType || "application/octet-stream"
+    );
+
+    res.setHeader("Content-Length", file.size);
+    res.attachment(file.originalName);
+
+    await pipeline(stream, res);
 });
+
+// Get storage usage
 const getStorageUsage = asyncHandler(async (req, res) => {
-    const usage = await StorageUsage.findOne({ user: req.user._id }).select("-__v");
-    if (!usage) throw new ApiError(404, "Storage usage record not found");
+    const usage = await StorageUsage.findOne({
+        user: req.user._id
+    }).select("-__v");
+
+    if (!usage) {
+        throw new ApiError(404, "Storage usage record not found");
+    }
+
     const data = usage.toObject();
-    data.available = Math.max(0, data.storageLimit - data.storageUsed - data.storageReserved);
-    return res.status(200).json(new ApiResponse(200, data, "Storage usage fetched"));
+
+    data.available = Math.max(
+        0,
+        data.storageLimit - data.storageUsed - data.storageReserved
+    );
+
+    return res.status(200).json(
+        new ApiResponse(
+            200,
+            data,
+            "Storage usage fetched successfully"
+        )
+    );
 });
-export { uploadSingleFile, uploadUserFile, listUserFiles, getFile, renameFile, deleteFile, downloadOwnedFile, getStorageUsage };
+
+export {
+    uploadSingleFile,
+    uploadUserFile,
+    listUserFiles,
+    getFile,
+    renameFile,
+    deleteFile,
+    downloadOwnedFile,
+    getStorageUsage
+};

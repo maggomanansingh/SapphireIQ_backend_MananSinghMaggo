@@ -1,55 +1,208 @@
 import crypto from "node:crypto";
 import mongoose from "mongoose";
+import { pipeline } from "node:stream/promises";
+
 import { File } from "../models/file.model.js";
-import { ShareLink } from "../models/shareLink.model.js";
+import { ShareLink, SHARE_LINK_EXPIRY_DAYS } from "../models/shareLink.model.js";
+
 import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { hashToken } from "../utils/token.js";
-import { getDownloadUrl, getLocalPath } from "../services/storage.service.js";
+
+import { getDownloadStream } from "../services/storage.service.js";
+
+// Create a share link
 
 const createShareLink = asyncHandler(async (req, res) => {
     const { fileId, accessType = "public" } = req.body || {};
-    if (!mongoose.isValidObjectId(fileId)) throw new ApiError(400, "A valid fileId is required");
-    if (!["public", "authenticated"].includes(accessType)) throw new ApiError(400, "accessType must be public or authenticated");
-    const file = await File.findOne({ _id: fileId, owner: req.user._id, status: "active" });
-    if (!file) throw new ApiError(404, "File not found");
-    const token = crypto.randomBytes(32).toString("hex");
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    const link = await ShareLink.create({
-        file: file._id, createdBy: req.user._id, tokenHash: hashToken(token), accessType, expiresAt
+
+    if (!mongoose.isValidObjectId(fileId)) {
+        throw new ApiError(400, "A valid fileId is required");
+    }
+
+    if (!["public", "authenticated"].includes(accessType)) {
+        throw new ApiError(
+            400,
+            "accessType must be public or authenticated"
+        );
+    }
+
+    const file = await File.findOne({
+        _id: fileId,
+        owner: req.user._id,
+        status: "active"
     });
-    const baseUrl = (process.env.APP_BASE_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
-    return res.status(201).json(new ApiResponse(201, {
-        share: { id: link._id, url: `${baseUrl}/api/v1/share/${token}`, accessType, expiresAt }
-    }, "Share link created. Copy it now; the token is not stored in recoverable form."));
+
+    if (!file) {
+        throw new ApiError(404, "File not found");
+    }
+
+    // Generate a cryptographically secure, unguessable token.
+    const token = crypto.randomBytes(32).toString("hex");
+
+    const expiresAt = new Date(
+        Date.now() + SHARE_LINK_EXPIRY_DAYS * 24 * 60 * 60 * 1000
+    );
+
+    const link = await ShareLink.create({
+        file: file._id,
+        createdBy: req.user._id,
+        tokenHash: hashToken(token),
+        accessType,
+        expiresAt
+    });
+
+    const baseUrl = (
+        process.env.APP_BASE_URL ||
+        `${req.protocol}://${req.get("host")}`
+    ).replace(/\/+$/, "");
+
+    return res.status(201).json(
+        new ApiResponse(
+            201,
+            {
+                share: {
+                    id: link._id,
+                    url: `${baseUrl}/api/share/${token}`,
+                    accessType: link.accessType,
+                    expiresAt: link.expiresAt
+                }
+            },
+            "Share link created successfully. Save the URL now; its token cannot be recovered later."
+        )
+    );
 });
+
+// List links created by the authenticated user
 
 const listShareLinks = asyncHandler(async (req, res) => {
-    const links = await ShareLink.find({ createdBy: req.user._id })
-        .populate({ path: "file", select: "originalName status" })
-        .sort({ createdAt: -1 }).select("-tokenHash");
-    return res.status(200).json(new ApiResponse(200, { links }, "Share links fetched"));
+    const links = await ShareLink.find({
+        createdBy: req.user._id
+    })
+        .populate({
+            path: "file",
+            select: "originalName status"
+        })
+        .sort({ createdAt: -1 })
+        .select("-tokenHash");
+
+    return res.status(200).json(
+        new ApiResponse(
+            200,
+            { links },
+            "Share links fetched successfully"
+        )
+    );
 });
+
+// Revoke a share link
 
 const revokeShareLink = asyncHandler(async (req, res) => {
+    const { linkId } = req.params;
+
+    if (!mongoose.isValidObjectId(linkId)) {
+        throw new ApiError(400, "Invalid share link ID");
+    }
+
     const link = await ShareLink.findOneAndUpdate(
-        { _id: req.params.linkId, createdBy: req.user._id, revokedAt: null },
-        { $set: { revokedAt: new Date() } }, { new: true }
+        {
+            _id: linkId,
+            createdBy: req.user._id,
+            revokedAt: null
+        },
+        {
+            $set: { revokedAt: new Date() }
+        },
+        { new: true }
     ).select("-tokenHash");
-    if (!link) throw new ApiError(404, "Active share link not found");
-    return res.status(200).json(new ApiResponse(200, { link }, "Share link revoked"));
+
+    if (!link) {
+        throw new ApiError(404, "Active share link not found");
+    }
+
+    return res.status(200).json(
+        new ApiResponse(
+            200,
+            { link },
+            "Share link revoked successfully"
+        )
+    );
 });
+
+// Access and download a shared file
 
 const accessSharedFile = asyncHandler(async (req, res) => {
+    const { token } = req.params;
+
+    // Tokens generated by this application are 64 hexadecimal characters.
+    if (typeof token !== "string" || !/^[a-f0-9]{64}$/i.test(token)) {
+        throw new ApiError(404, "Share link is invalid, expired or revoked");
+    }
+
     const link = await ShareLink.findOne({
-        tokenHash: hashToken(req.params.token), revokedAt: null, expiresAt: { $gt: new Date() }
+        tokenHash: hashToken(token),
+        revokedAt: null,
+        expiresAt: { $gt: new Date() }
     }).populate("file");
-    if (!link || !link.file || link.file.status !== "active") throw new ApiError(404, "Share link is invalid, expired or revoked");
-    if (link.accessType === "authenticated" && !req.user) throw new ApiError(401, "Sign in is required to access this file");
-    await ShareLink.updateOne({ _id: link._id, revokedAt: null }, { $inc: { downloadCount: 1 } });
-    if (link.file.storage.provider === "cloudinary") return res.redirect(302, getDownloadUrl(link.file.storage));
-    return res.download(getLocalPath(link.file.storage), link.file.originalName);
+
+    if (
+        !link ||
+        !link.file ||
+        link.file.status !== "active"
+    ) {
+        throw new ApiError(
+            404,
+            "Share link is invalid, expired or revoked"
+        );
+    }
+
+    // Authenticated links require a valid access token.
+    if (link.accessType === "authenticated" && !req.user) {
+        throw new ApiError(
+            401,
+            "Sign in is required to access this file"
+        );
+    }
+
+    // Retrieve the object stream from SeaweedFS.
+    const stream = await getDownloadStream(link.file.storage);
+
+    // Recheck link validity while incrementing the download counter.
+    // This prevents a link revoked during retrieval from being used.
+    const updatedLink = await ShareLink.updateOne(
+        {
+            _id: link._id,
+            revokedAt: null,
+            expiresAt: { $gt: new Date() }
+        },
+        {
+            $inc: { downloadCount: 1 }
+        }
+    );
+
+    if (updatedLink.modifiedCount !== 1) {
+        stream.destroy();
+        throw new ApiError(
+            404,
+            "Share link is invalid, expired or revoked"
+        );
+    }
+
+    res.setHeader(
+        "Content-Type",
+        link.file.mimeType || "application/octet-stream"
+    );
+
+    res.setHeader("Content-Length", link.file.size);
+    res.attachment(link.file.originalName);
+
+    await pipeline(stream, res);
 });
 
-export { createShareLink, listShareLinks, revokeShareLink, accessSharedFile };
+export {
+    createShareLink,
+    listShareLinks,
+    revokeShareLink,
+    accessSharedFile
+};
