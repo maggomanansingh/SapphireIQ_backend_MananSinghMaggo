@@ -30,6 +30,8 @@ services:
     depends_on:
       mongo-init:
         condition: service_completed_successfully
+      seaweedfs:
+        condition: service_started
 
   mongo:
     image: mongo:8
