@@ -1,6 +1,12 @@
 import { ApiError } from "../utils/ApiError.js";
-const notFound = (req, res, next) => next(new ApiError(404, `Route not found: ${req.method} ${req.originalUrl}`));
+const notFound = (req, res, next) => {
+    next(new ApiError(404, `Route not found: ${req.method} ${req.originalUrl}`))
+};
+
 const errorHandler = (err, req, res, next) => {
+    if (res.headersSent) {
+        return next(err);
+    }
     let statusCode = err.statusCode || 500;
     let message = err.message || "Internal server error";
     if (err.code === 11000) { statusCode = 409; message = "A record with this value already exists"; }

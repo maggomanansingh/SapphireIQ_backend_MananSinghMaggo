@@ -44,7 +44,7 @@ const fileSchema = new mongoose.Schema({
     },
     status: { 
         type: String, 
-        enum: ["uploading", "active", "failed", "deleted"], 
+        enum: ["uploading", "active", "failed", "deleting", "deleted"],
         default: "uploading" 
 
     },
