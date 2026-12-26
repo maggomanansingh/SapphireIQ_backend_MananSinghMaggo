@@ -13,8 +13,8 @@ services:
       PORT: 8000
       MONGODB_URI: mongodb://mongo:27017/file_sharing_db?replicaSet=rs0
     depends_on:
-      mongo:
-        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
       minio:
         condition: service_healthy
 
@@ -39,6 +39,30 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  mongo-init:
+    image: mongo:8
+    container_name: mongo_init
+    restart: "no"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        mongosh --host mongo:27017 /scripts/mongo-init.js
+
+        echo "Waiting for MongoDB PRIMARY..."
+
+        until mongosh --host mongo:27017 --quiet --eval \
+          "quit(db.hello().isWritablePrimary ? 0 : 1)"
+        do
+          sleep 2
+        done
+
+        echo "MongoDB replica set is PRIMARY."
 
   minio:
     image: minio/minio:latest
