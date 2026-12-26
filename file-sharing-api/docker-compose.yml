@@ -1,41 +1,64 @@
-version: '5.8.1'
-
 services:
+
   backend:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: node_backend
+    restart: unless-stopped
     ports:
-      - "5000:5000"
+      - "8000:8000"
     environment:
-      - MONGO_URI=mongodb://mongo:27017/file_sharing_db
+      NODE_ENV: development
+      PORT: 8000
+      MONGODB_URI: mongodb://mongo:27017/file_sharing_db?replicaSet=rs0
     depends_on:
-      - mongo
+      mongo:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
 
   mongo:
-    image: mongo:latest
+    image: mongo:8
     container_name: mongo_db
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
     volumes:
       - mongo_data:/data/db
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "--eval",
+          "db.adminCommand('ping').ok"
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   minio:
     image: minio/minio:latest
     container_name: minio_storage
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
     ports:
-      - "9000:9000" # S3 API endpoint (used by your backend)
-      - "9001:9001" # Web Console UI (used by you in the browser)
+      - "9000:9000"
+      - "9001:9001"
     environment:
-      MINIO_ROOT_USER: adminuser
-      MINIO_ROOT_PASSWORD: supersecretpassword
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     volumes:
       - minio_data:/data
-    command: server /data --console-address ":9001"
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
       timeout: 5s
       retries: 5
 
 volumes:
-  - minio_data:
-  - mongo_data:
-
+  mongo_data:
+  minio_data:

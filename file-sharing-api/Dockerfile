@@ -1,16 +1,13 @@
-FROM ubuntu 
-
-RUN apt-get update
-RUN apt-get install -y curl ca-certificates gnupg
-RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - 
-RUN apt-get install -y nodejs
+FROM node:24-alpine
 
 WORKDIR /app
 
-COPY package*.json package*.json
+COPY package*.json ./
 
-RUN npm install
+RUN npm ci --omit=dev
 
-COPY /src /src
+COPY src ./src
 
-ENTRYPOINT [ "node", "/src/index.js" ]
+EXPOSE 8000
+
+CMD ["node", "src/index.js"]
