@@ -44,11 +44,7 @@ const uploadUserFile = asyncHandler(async (req, res) => {
             $expr: {
                 $lte: [
                     {
-                        $add: [
-                            "$storageUsed",
-                            "$storageReserved",
-                            size
-                        ]
+                        $add: ["$storageUsed", "$storageReserved", size]
                     },
                     "$storageLimit"
                 ]
